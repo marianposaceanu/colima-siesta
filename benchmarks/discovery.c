@@ -1,4 +1,4 @@
-// Research only. libproc.h labels these interfaces private. Never linked into Siesta.
+// Research only. libproc.h labels these interfaces private. Never linked into Colima Siesta.
 // Count visible Unix endpoints and missed descriptors without reading command lines.
 #include <libproc.h>
 #include <stdio.h>

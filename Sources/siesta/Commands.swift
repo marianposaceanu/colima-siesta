@@ -275,7 +275,7 @@ struct HelpCommand: Command {
 
     func run(_ context: Context, _ args: Arguments) throws {
         let out = context.output
-        out.line("siesta \(siestaVersion) — stops idle Colima VMs. Not resident: launchd runs `siesta check` on an interval.")
+        out.line("Colima Siesta \(siestaVersion) — stops idle Colima VMs on a schedule and exits.")
         out.line()
         let width = Commands.all.map { $0.usage.count }.max() ?? 0
         for command in Commands.all {

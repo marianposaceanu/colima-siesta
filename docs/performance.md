@@ -1,10 +1,10 @@
-# Siesta performance on Apple silicon
+# Colima Siesta performance on Apple silicon
 
 ## Measurement scope
 
 The test Mac has an Apple M4 with 10 CPU cores and 16 GiB of RAM, running macOS 27.3 (26C62), Apple Swift 6.4.4 and Docker CLI 29.10.2. Both builds use SwiftPM release optimization and the default arm64 target with a macOS 14 deployment floor. The same binary targets M1 and M4. I had no M1 available for timing.
 
-The original performance comparison uses [v0.4.0](https://github.com/marianposaceanu/siesta/tree/255ce1d96c40c60f8c9da19906b24b698d6913e5). An initial run before changing Siesta measured 904 ms for four profiles and 1,945 ms for 25 quiet containers. The tables use a second comparison with the same driver for both revisions.
+The original performance comparison uses [v0.4.0](https://github.com/marianposaceanu/colima-siesta/tree/255ce1d96c40c60f8c9da19906b24b698d6913e5). An initial run before changing Colima Siesta measured 904 ms for four profiles and 1,945 ms for 25 quiet containers. The tables use a second comparison with the same driver for both revisions.
 
 ## Reproduce on M1 or M4
 
@@ -35,7 +35,7 @@ The harness builds separate copies under `.build`, replacing the selftest entry 
 - Real `ps` and `lsof` look at the current host. The driver appends controlled Lima records, including the fixture server as infrastructure. Their cost depends on process count, open sockets, power state and other workloads.
 - Busy means one running container under the default policy. Multi means four running profiles with no containers. Quiet cases return unique 64-digit IDs with identical cumulative counters. The server delays each stats response by 1 ms and closes connections after each response. Error, malformed and timeout cases use an HTTP 500, invalid JSON and a 400 ms stall with a 150 ms test timeout, respectively. All three must yield an unknown observation.
 - Each revision runs 20 fresh driver launches per case, then one unmeasured warmup and 20 checks in one process. Cold wall time includes process startup, fixture loading, reporting and exit, measured by Python's monotonic clock. OS file caches remain warm. Swift `ContinuousClock` measures warm checks and individual probes. The driver asserts decisions on every sample. The separate parser replay checks the same four-profile fixture and exact verdicts on both revisions.
-- p95 is the nearest-rank 19th of 20 measurements. CPU sums user and system time from `getrusage` for the driver and its reaped children around each check. It excludes the external fixture server. RSS is the driver's high-water mark in MiB, excluding child processes. Each sampled value is cumulative for that process. Child counts cover commands issued by Siesta. Neither the scheduler nor the installed agent is part of the measurement.
+- p95 is the nearest-rank 19th of 20 measurements. CPU sums user and system time from `getrusage` for the driver and its reaped children around each check. It excludes the external fixture server. RSS is the driver's high-water mark in MiB, excluding child processes. Each sampled value is cumulative for that process. Child counts cover commands issued by Colima Siesta. Neither the scheduler nor the installed agent is part of the measurement.
 
 ## Results for v0.4.0 and v0.4.1
 
@@ -117,9 +117,9 @@ These measurements quantify work per invocation. They do not measure joules or b
 
 ## Background scheduling in v0.4.2
 
-Only a `check` with Siesta's launchd service label requests background QoS. The calling thread runs the policy and Docker event loop. The socket scan and pipe readers use background dispatch queues, and Foundation launches child processes with background QoS. Terminal commands retain the previous defaults. The agent already uses a background process type, nice value 10 and low-priority I/O. There is no new wrapper or wake-up.
+Only a `check` with Colima Siesta's launchd service label requests background QoS. The calling thread runs the policy and Docker event loop. The socket scan and pipe readers use background dispatch queues, and Foundation launches child processes with background QoS. Terminal commands retain the previous defaults. The agent already uses a background process type, nice value 10 and low-priority I/O. There is no new wrapper or wake-up.
 
-Run these fixture checks on Apple silicon from the project root. Each compares [v0.4.1](https://github.com/marianposaceanu/siesta/tree/0786fdc61ad263e658777baa3642815d2847ca03) with the working tree's scheduled path. The default benchmark still exercises the manual path against v0.4.0.
+Run these fixture checks on Apple silicon from the project root. Each compares [v0.4.1](https://github.com/marianposaceanu/colima-siesta/tree/0786fdc61ad263e658777baa3642815d2847ca03) with the working tree's scheduled path. The default benchmark still exercises the manual path against v0.4.0.
 
 ```sh
 for mode in direct background clamp; do
