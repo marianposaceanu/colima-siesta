@@ -11,11 +11,11 @@ struct Context {
     let agent: LaunchAgent
     let output: Output
 
-    init(paths: Paths, config: Config, output: Output) {
+    init(paths: Paths, config: Config, output: Output, scheduled: Bool) {
         self.paths = paths
         self.config = config
         self.output = output
-        runner = Shell(binPaths: config.binPaths, home: paths.home)
+        runner = Shell(binPaths: config.binPaths, home: paths.home, scheduled: scheduled)
         backend = ColimaBackend(runner: runner, paths: paths)
         store = FileStateStore(url: paths.stateFile)
         agent = LaunchAgent(paths: paths, runner: runner, binPaths: runner.binPaths)

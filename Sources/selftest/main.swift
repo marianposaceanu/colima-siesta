@@ -4,6 +4,13 @@
 import Foundation
 import SiestaCore
 
+// Inspect QoS in a fresh process so the suite itself keeps its original priority.
+if CommandLine.arguments.dropFirst().first == "--report-qos" {
+    if CommandLine.arguments.contains("--lower") { LaunchAgent.requestBackgroundQoS() }
+    print(qos_class_self().rawValue)
+    exit(0)
+}
+
 @MainActor final class Suite {
     private(set) var failures = 0
     func check(_ name: String, _ condition: Bool, line: Int = #line) {
@@ -255,6 +262,12 @@ do {
                 && paths.haPid(profile: "pr-qa").path == "/Users/test/.colima/_lima/colima-pr-qa/ha.pid")
     var config = Config(); config.checkIntervalSeconds = 3600
     let shell = Shell(binPaths: config.binPaths, home: home)
+    suite.check("agent check requests background scheduling",
+                LaunchAgent.isScheduledCheck(command: "check", service: Paths.label))
+    suite.check("manual commands keep their normal priority", !shell.scheduled &&
+                !LaunchAgent.isScheduledCheck(command: "check", service: nil) &&
+                !LaunchAgent.isScheduledCheck(command: "check", service: "com.example.other") &&
+                !LaunchAgent.isScheduledCheck(command: "status", service: Paths.label))
     let plist = LaunchAgent(paths: paths, runner: shell, binPaths: shell.binPaths).plist(config: config)
     suite.check("plist label and program", plist["Label"] as? String == "com.marianposaceanu.siesta" && plist["ProgramArguments"] as? [String] == ["/Users/test/.local/bin/siesta", "check"])
     suite.check("plist interval, background type, run at load, low priority io",
@@ -294,6 +307,11 @@ do {
 // Shell
 do {
     let shell = Shell(binPaths: ["/bin", "/usr/bin"], home: FileManager.default.homeDirectoryForCurrentUser)
+    let executable = Bundle.main.executableURL!.path
+    let background = "\(QOS_CLASS_BACKGROUND.rawValue)\n"
+    let scheduled = Shell(binPaths: shell.binPaths, home: shell.home, scheduled: true)
+    suite.check("check thread requests background QoS", shell.run(executable, ["--report-qos", "--lower"]).stdout == background)
+    suite.check("scheduled subprocess receives background QoS", scheduled.run(executable, ["--report-qos"]).stdout == background)
     suite.check("shell runs a command", shell.run("echo", ["hi"]).stdout == "hi\n")
     let chatty = shell.run("sh", ["-c", "head -c 131072 /dev/zero; head -c 131072 /dev/zero >&2"])
     suite.check("exit notification drains both pipes", chatty.ok && chatty.stdout.utf8.count == 131072 && chatty.stderr.utf8.count == 131072)

@@ -4,10 +4,13 @@ import os
 
 final class FixtureHost: CommandRunner, Sendable {
     let calls = OSAllocatedUnfairLock(initialState: [String: Int]())
+    let scheduled: Bool
+    let socketQoS = OSAllocatedUnfairLock(initialState: QOS_CLASS_UNSPECIFIED.rawValue)
     let processes: [String]
     let sockets: [String]
 
-    init(ps: [String], files: [String]) {
+    init(ps: [String], files: [String], scheduled: Bool = false) {
+        self.scheduled = scheduled
         processes = ps
         sockets = files
     }
@@ -24,7 +27,9 @@ final class FixtureHost: CommandRunner, Sendable {
             precondition(args == ["list", "-j"], "unexpected stop")
             text = "{\"name\":\"default\",\"status\":\"Running\"}\n{\"name\":\"work\",\"status\":\"Running\"}\n"
         case "/bin/ps": text = processes[min(index, processes.count - 1)]
-        case "/usr/sbin/lsof": text = sockets[min(index, sockets.count - 1)]
+        case "/usr/sbin/lsof":
+            socketQoS.withLock { $0 = qos_class_self().rawValue }
+            text = sockets[min(index, sockets.count - 1)]
         default: fatalError("unexpected command \(name)")
         }
         return CommandResult(status: 0, stdout: text, stderr: "", timedOut: false)
@@ -47,10 +52,11 @@ final class FixtureHost: CommandRunner, Sendable {
     config.runningContainersMeanBusy = false
     let store = MemoryStateStore()
     let host = FixtureHost(ps: [table + "51 ssh colima-work/ssh.sock\n", table],
-                           files: [livePeer + listeners + selfPeer, listeners + selfPeer])
+                           files: [livePeer + listeners + selfPeer, listeners + selfPeer], scheduled: true)
     let backend = ColimaBackend(runner: host, paths: paths)
     let checker = Checker(config: config, backend: backend, store: store, log: MemoryLogger(), lockFile: paths.lockFile)
     let observed = try checker.run()
+    suite.check("scheduled socket scan runs at background QoS", host.socketQoS.withLock { $0 } == QOS_CLASS_BACKGROUND.rawValue)
     suite.check("host commands once across two profiles", host.count("/bin/ps") == 1 && host.count("/usr/sbin/lsof") == 1)
     suite.check("clients attributed only to socket owner", observed[0].facts.dockerClients == 1 && observed[1].facts.dockerClients == 0)
     suite.check("mux and own connections ignored", observed[0].facts.sshSessions == 0 && observed[1].facts.sshSessions == 1)

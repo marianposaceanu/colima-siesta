@@ -23,7 +23,7 @@ package struct HostSnapshot: Sendable {
         let group = DispatchGroup()
         let result = OSAllocatedUnfairLock<CommandResult?>(initialState: nil)
         if probes.dockerClients {
-            DispatchQueue.global(qos: .utility).async(group: group) {
+            DispatchQueue.global(qos: runner.scheduled ? .background : .utility).async(group: group) {
                 let files = runner.run("/usr/sbin/lsof", ["-U", "-n", "-P", "-F", "pfdn"], timeout: 10)
                 result.withLock { $0 = files }
             }

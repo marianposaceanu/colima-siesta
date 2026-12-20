@@ -19,6 +19,17 @@ public struct LaunchAgent: Sendable {
 
     public init(paths: Paths, runner: CommandRunner, binPaths: [String]) { self.paths = paths; self.runner = runner; self.binPaths = binPaths }
 
+    /// launchd supplies the job label even for agents installed by older versions.
+    package static func isScheduledCheck(command: String, service: String?) -> Bool {
+        command == "check" && service == Paths.label
+    }
+
+    /// Synchronous work, including the Docker event loop, runs on this thread until exit.
+    package static func requestBackgroundQoS() {
+        // A scheduling hint must never change shutdown eligibility or prevent a check.
+        _ = pthread_set_qos_class_self_np(QOS_CLASS_BACKGROUND, 0)
+    }
+
     public var domain: String { "gui/\(getuid())" }
     public var target: String { "\(domain)/\(Paths.label)" }
 

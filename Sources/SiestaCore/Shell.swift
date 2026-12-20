@@ -22,11 +22,13 @@ public struct CommandResult: Sendable {
 
 /// Runs external commands. A protocol so the selftest can substitute canned answers.
 public protocol CommandRunner: Sendable {
+    var scheduled: Bool { get }
     func which(_ name: String) -> String?
     func run(_ name: String, _ args: [String], timeout: TimeInterval) -> CommandResult
 }
 
 public extension CommandRunner {
+    var scheduled: Bool { false }
     func run(_ name: String, _ args: [String]) -> CommandResult { run(name, args, timeout: 15) }
 }
 
@@ -34,8 +36,10 @@ public extension CommandRunner {
 public struct Shell: CommandRunner {
     public let binPaths: [String]
     public let home: URL
+    public let scheduled: Bool
 
-    public init(binPaths: [String], home: URL) {
+    public init(binPaths: [String], home: URL, scheduled: Bool = false) {
+        self.scheduled = scheduled
         self.binPaths = binPaths.map { $0.hasPrefix("~") ? home.path + $0.dropFirst() : $0 }
         self.home = home
     }
@@ -50,6 +54,7 @@ public struct Shell: CommandRunner {
             return CommandResult(status: 127, stdout: "", stderr: "\(name): not found in \(binPaths.joined(separator: ":"))", timedOut: false)
         }
         let process = Process()
+        if scheduled { process.qualityOfService = .background }
         process.executableURL = URL(fileURLWithPath: exe)
         process.arguments = args
         process.environment = ["HOME": home.path, "PATH": binPaths.joined(separator: ":"), "LANG": "C", "TERM": "dumb"]
@@ -64,7 +69,7 @@ public struct Shell: CommandRunner {
         }
 
         // Process.waitUntilExit spins the current run loop. Wait on the exit notification instead.
-        let output = PipeDrain(stdout: stdout, stderr: stderr)
+        let output = PipeDrain(stdout: stdout, stderr: stderr, scheduled: scheduled)
         let timedOut = finished.wait(timeout: .now() + timeout) == .timedOut
         if timedOut {
             if process.isRunning { process.terminate() }
@@ -81,14 +86,17 @@ private final class PipeDrain: @unchecked Sendable {
     private let group = DispatchGroup()
     private var out = Data(), err = Data()
 
-    init(stdout: Pipe, stderr: Pipe) {
+    private let queue: DispatchQueue
+
+    init(stdout: Pipe, stderr: Pipe, scheduled: Bool) {
+        queue = DispatchQueue.global(qos: scheduled ? .background : .default)
         read(stdout) { [self] d in lock.lock(); out = d; lock.unlock() }
         read(stderr) { [self] d in lock.lock(); err = d; lock.unlock() }
     }
 
     private func read(_ pipe: Pipe, into store: @escaping @Sendable (Data) -> Void) {
         group.enter()
-        DispatchQueue.global().async { [group] in store(pipe.fileHandleForReading.readDataToEndOfFile()); group.leave() }
+        queue.async { [group] in store(pipe.fileHandleForReading.readDataToEndOfFile()); group.leave() }
     }
 
     func finish() { group.wait() }
