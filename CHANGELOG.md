@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.4.1 (2026-12-20)
+
+### Fixes
+
+- compare Apple silicon probe costs against Siesta v0.4.0
+- share host scans and batch Docker Engine observations over Unix sockets
+
+### Other
+
+- highlight faster checks and shutdown safeguards in v0.4.1
+
 ## v0.4.0 (2026-12-20)
 
 ### Features
