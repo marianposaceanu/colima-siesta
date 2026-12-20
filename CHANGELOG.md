@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.4.2 (2026-12-20)
+
+### Fixes
+
+- request background QoS for scheduled checks and their subprocesses
+
+### Other
+
+- measure E-core use and document the scheduling trade-off
+
 ## v0.4.1 (2026-12-20)
 
 ### Fixes
