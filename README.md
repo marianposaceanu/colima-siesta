@@ -76,6 +76,8 @@ siesta doctor
 
 If Homebrew still lists the old formula, run `brew migrate siesta` first. For a local clone, update the remote with `git remote set-url origin https://github.com/marianposaceanu/colima-siesta.git`.
 
+If Homebrew asks you to trust the renamed formula, review [the formula](https://github.com/marianposaceanu/homebrew-tap/blob/main/Formula/colima-siesta.rb), run `brew trust --formula marianposaceanu/tap/colima-siesta` and retry.
+
 ### Installation details
 
 `make install` is `siesta install`, which does three things:
