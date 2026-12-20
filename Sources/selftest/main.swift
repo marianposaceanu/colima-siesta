@@ -259,6 +259,33 @@ do {
     suite.check("plist serialises", (try? PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)) != nil)
 }
 
+// Exercise the real stop command and its confirmation against a temporary Colima stub.
+do {
+    let dir = FileManager.default.temporaryDirectory.appending(path: "siesta-stop-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let tool = dir.appending(path: "colima")
+    let script = """
+    #!/bin/sh
+    case "$*" in
+        "stop -p pr-qa"|"stop -p other"|"stop -p missing") exit 0 ;;
+        "list -j") echo '{"name":"pr-qa","status":"Stopped"}'
+                   echo '{"name":"other","status":"Running"}' ;;
+        *) exit 1 ;;
+    esac
+    """
+    try script.write(to: tool, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tool.path)
+    let backend = ColimaBackend(runner: Shell(binPaths: [dir.path], home: dir), paths: Paths(home: dir))
+    func confirmed(_ profile: String) -> Bool {
+        do { try backend.stop(profile, timeout: 5); return true } catch { return false }
+    }
+    suite.check("stop verifies the requested profile", confirmed("pr-qa"))
+    suite.check("successful exit with VM still running fails", !confirmed("other"))
+    suite.check("missing profile cannot confirm stop", !confirmed("missing"))
+    suite.check("stop command failure propagates", !confirmed("failed"))
+}
+
 // Shell
 do {
     let shell = Shell(binPaths: ["/bin", "/usr/bin"], home: FileManager.default.homeDirectoryForCurrentUser)
