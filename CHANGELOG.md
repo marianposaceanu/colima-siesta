@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.4.3 (2026-12-20)
+
+### Fixes
+
+- display Colima Siesta as the product name and keep the siesta command
+
 ## v0.4.2 (2026-12-20)
 
 ### Fixes
