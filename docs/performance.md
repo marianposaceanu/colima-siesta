@@ -4,7 +4,7 @@
 
 The test Mac has an Apple M4 with 10 CPU cores and 16 GiB of RAM, running macOS 27.3 (26C62), Apple Swift 6.4.4 and Docker CLI 29.10.2. Both builds use SwiftPM release optimization and the default arm64 target with a macOS 14 deployment floor. The same binary targets M1 and M4. I had no M1 available for timing.
 
-The reference is [v0.4.0](https://github.com/marianposaceanu/siesta/tree/255ce1d96c40c60f8c9da19906b24b698d6913e5). An initial run before changing Siesta measured 904 ms for four profiles and 1,945 ms for 25 quiet containers. The tables use a second comparison with the same driver for both revisions.
+The original performance comparison uses [v0.4.0](https://github.com/marianposaceanu/siesta/tree/255ce1d96c40c60f8c9da19906b24b698d6913e5). An initial run before changing Siesta measured 904 ms for four profiles and 1,945 ms for 25 quiet containers. The tables use a second comparison with the same driver for both revisions.
 
 ## Reproduce on M1 or M4
 
@@ -37,7 +37,7 @@ The harness builds separate copies under `.build`, replacing the selftest entry 
 - Each revision runs 20 fresh driver launches per case, then one unmeasured warmup and 20 checks in one process. Cold wall time includes process startup, fixture loading, reporting and exit, measured by Python's monotonic clock. OS file caches remain warm. Swift `ContinuousClock` measures warm checks and individual probes. The driver asserts decisions on every sample. The separate parser replay checks the same four-profile fixture and exact verdicts on both revisions.
 - p95 is the nearest-rank 19th of 20 measurements. CPU sums user and system time from `getrusage` for the driver and its reaped children around each check. It excludes the external fixture server. RSS is the driver's high-water mark in MiB, excluding child processes. Each sampled value is cumulative for that process. Child counts cover commands issued by Siesta. Neither the scheduler nor the installed agent is part of the measurement.
 
-## Results
+## Results for v0.4.0 and v0.4.1
 
 Warm checks, in milliseconds. Reduction compares medians.
 
@@ -114,3 +114,32 @@ The optional discovery experiment used the local SDK's libproc APIs to enumerate
 This is a lower bound for a replacement. It omits argument retrieval and profile classification. Descriptor enumeration returned no usable result for 306 of 868 processes, which could include permissions, exiting processes and empty tables. Matching aggregate counts on one machine cannot establish equivalent visibility on other macOS versions. The SDK explicitly labels these libproc interfaces private and subject to change. The prototype reuses a single allocated descriptor buffer and a fixed PID array. Comparable internal allocation counts for system executables were unavailable. Maintaining descriptor and argument fallback paths for those interfaces would put client detection at risk. The production binary keeps the two supported command-line probes.
 
 These measurements quantify work per invocation. They do not measure joules or battery life. Lower CPU time and fewer subprocesses are useful proxies, and the unchanged launchd schedule avoids new idle wakeups. Use the same power mode and harness on a second Mac before drawing cross-generation conclusions.
+
+## Background scheduling in v0.4.2
+
+Only a `check` with Siesta's launchd service label requests background QoS. The calling thread runs the policy and Docker event loop. The socket scan and pipe readers use background dispatch queues, and Foundation launches child processes with background QoS. Terminal commands retain the previous defaults. The agent already uses a background process type, nice value 10 and low-priority I/O. There is no new wrapper or wake-up.
+
+Run these fixture checks on Apple silicon from the project root. Each compares [v0.4.1](https://github.com/marianposaceanu/siesta/tree/0786fdc61ad263e658777baa3642815d2847ca03) with the working tree's scheduled path. The default benchmark still exercises the manual path against v0.4.0.
+
+```sh
+for mode in direct background clamp; do
+  make bench BENCH_ARGS="--qos $mode --cases stopped idle multi quiet25 --samples 20 --cold 20 --output .build/qos.jsonl"
+done
+```
+
+The same M4 ran 20 fresh launches and 20 warm checks per row and revision. The table shows fresh launches with median / p95 wall time in ms. CPU is median check time in ms across the driver and its children. The benchmark estimates E-core share for the driver alone during each check by subtracting performance-core time from total CPU time using [XNU task accounting](https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/kern/task.c) via `proc_pid_rusage`. This diagnostic stays in the benchmark. The share excludes startup, children and the fixture server.
+
+| Launch | Scenario | v0.4.1 ms | v0.4.2 ms | CPU ms, old → new | Median E-core share, old → new |
+|---|---|---:|---:|---:|---:|
+| Direct | All stopped | 4.8 / 15.0 | 12.8 / 18.5 | 1.2 → 5.7 | 0% → 98.4% |
+| Direct | One idle | 30.7 / 31.0 | 145.1 / 159.4 | 42.8 → 232.0 | 0% → 100% |
+| Direct | Four profiles | 31.4 / 32.0 | 146.6 / 164.5 | 43.6 → 232.0 | 0% → 100% |
+| Direct | 25 quiet | 37.1 / 37.6 | 153.9 / 166.8 | 44.3 → 238.8 | 0% → 100% |
+| Background | All stopped | 23.0 / 27.3 | 23.5 / 25.9 | 6.3 → 5.4 | 100% → 100% |
+| Background | One idle | 153.4 / 167.6 | 158.0 / 167.4 | 238.5 → 241.2 | 100% → 100% |
+| Background | Four profiles | 135.1 / 145.7 | 153.9 / 171.0 | 198.8 → 231.5 | 100% → 100% |
+| Background | 25 quiet | 144.5 / 163.3 | 167.3 / 178.6 | 210.0 → 250.8 | 100% → 100% |
+
+Direct launches isolate the effect of explicitly requesting background QoS from a terminal. The harness forces the scheduled path in v0.4.2. Background launches run both revisions under `taskpolicy -b` as a proxy for an already deprioritized job. Neither test runs the installed agent. The extra `taskpolicy -c background` clamp yielded the same 100% median E-core share for v0.4.2 with running profiles, so it adds no demonstrated placement benefit.
+
+The slowest work remained the concurrent host scans. With 25 quiet containers under background policy, median wall time increased 15.7% in this run. Driver peak RSS was 7.55 → 7.48 MiB and both versions launched three children. All decisions matched. Lower priority can increase latency and CPU time, and these measurements establish neither guaranteed core placement nor battery savings. M1 results remain unmeasured.

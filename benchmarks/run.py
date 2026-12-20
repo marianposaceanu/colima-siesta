@@ -13,23 +13,32 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE = "255ce1d96c40c60f8c9da19906b24b698d6913e5"
+QOS_BASE = "0786fdc61ad263e658777baa3642815d2847ca03"  # v0.4.1
 SCENARIOS = ["stopped", "idle", "busy", "multi", "quiet1", "quiet5", "quiet10", "quiet25",
              "error", "malformed", "timeout"]
 
 
-def build(old, driver="main"):
-    dest = ROOT / ".build" / (("bench" if driver == "main" else driver) + ("-before" if old else "-after"))
+def build(old, driver="main", qos=None):
+    name = "qos" if qos else ("bench" if driver == "main" else driver)
+    dest = ROOT / ".build" / (name + ("-before" if old else "-after"))
     dest.mkdir(parents=True, exist_ok=True)
     if old:
-        archive = subprocess.check_output(["git", "archive", BASE, "Package.swift", "Sources"])
+        archive = subprocess.check_output(["git", "archive", QOS_BASE if qos else BASE, "Package.swift", "Sources"])
         subprocess.run(["tar", "-xf", "-", "-C", dest], input=archive, check=True)
     else:
         shutil.copy(ROOT / "Package.swift", dest)
         shutil.copytree(ROOT / "Sources", dest / "Sources", dirs_exist_ok=True, ignore=shutil.ignore_patterns("selftest"))
-        (dest / "Sources/selftest").mkdir(exist_ok=True)
+    tests = dest / "Sources/selftest"
+    if tests.exists():
+        shutil.rmtree(tests)
+    tests.mkdir()
     shutil.copy(ROOT / f"benchmarks/{driver}.swift", dest / "Sources/selftest/main.swift")
     cmd = ["swift", "build", "-c", "release", "--product", "selftest"]
-    if not old:
+    if qos:
+        cmd.extend(["-Xswiftc", "-DQOS_BENCH"])
+        if not old:
+            cmd.extend(["-Xswiftc", "-DSCHEDULED"])
+    if not old or qos:
         cmd.extend(["-Xswiftc", "-DOPTIMIZED"])
     subprocess.run(cmd, check=True, cwd=dest)
     return dest / ".build/release/selftest"
@@ -89,9 +98,9 @@ async def serve(reader, writer, case, ids):
         writer.close()
 
 
-async def run(binary, root, case, n, limit):
+async def run(command, root, case, n, limit):
     start = time.perf_counter()
-    proc = await asyncio.create_subprocess_exec(binary, root, case, str(n), str(limit),
+    proc = await asyncio.create_subprocess_exec(*command, root, case, str(n), str(limit),
                                                 stdout=asyncio.subprocess.PIPE)
     out, _ = await proc.communicate()
     wall = (time.perf_counter() - start) * 1000
@@ -121,7 +130,9 @@ def summarize(rows):
 async def bench(opts):
     for revision in opts.revision:
         old = revision == "before"
-        binary = build(old)
+        prefix = {"background": ["/usr/sbin/taskpolicy", "-b"],
+                  "clamp": ["/usr/sbin/taskpolicy", "-c", "background"]}.get(opts.qos, [])
+        command = [*prefix, build(old, qos=opts.qos)]
         for case in opts.cases:
             with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
                 root = Path(tmp)
@@ -129,14 +140,16 @@ async def bench(opts):
                 servers = [await asyncio.start_unix_server(
                     lambda r, w: serve(r, w, case, ids), path=p / "docker.sock")
                     for p in (root / ".colima").glob("fixture*")]
-                for limit in ([1] if old else opts.limits):
+                for limit in ([1] if old and not opts.qos else opts.limits):
                     cold = []
                     for _ in range(opts.cold):
-                        rows, wall = await run(binary, root, case, 1, limit)
+                        rows, wall = await run(command, root, case, 1, limit)
                         cold.append(dict(rows[0], ms=wall))
-                    warm, _ = await run(binary, root, case, opts.samples + 1, limit)
+                    warm, _ = await run(command, root, case, opts.samples + 1, limit)
                     item = dict(revision=revision, case=case, limit=limit,
                                 warm=summarize(warm[1:]), cold=summarize(cold) if cold else {})
+                    if opts.qos:
+                        item["qos"] = opts.qos
                     print(json.dumps(item), flush=True)
                     if opts.output:
                         with open(opts.output, "a") as f:
@@ -154,6 +167,8 @@ if __name__ == "__main__":
     parser.add_argument("--samples", type=int, default=20)
     parser.add_argument("--cold", type=int, default=20)
     parser.add_argument("--limits", type=int, nargs="+", choices=[1, 2, 4, 8], default=[8])
+    parser.add_argument("--qos", choices=["direct", "background", "clamp"],
+                        help="compare v0.4.1 with scheduled checks, optionally under taskpolicy -b or -c background")
     parser.add_argument("--output")
     options = parser.parse_args()
     if options.samples < 1 or options.cold < 0:

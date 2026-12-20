@@ -7,7 +7,27 @@ let args = CommandLine.arguments
 let root = URL(fileURLWithPath: args[1])
 let scenario = args[2]
 let paths = Paths(home: root)
-let shell = Shell(binPaths: ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"], home: root)
+let bins = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
+#if SCHEDULED
+LaunchAgent.requestBackgroundQoS()
+let shell = Shell(binPaths: bins, home: root, scheduled: true)
+#else
+let shell = Shell(binPaths: bins, home: root)
+#endif
+
+#if QOS_BENCH
+// Apple Silicon only. Per-process time excludes children and the fixture server.
+func coreTimes() -> (total: UInt64, performance: UInt64) {
+    var r = rusage_info_v6()
+    let result = withUnsafeMutablePointer(to: &r) {
+        $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
+            proc_pid_rusage(getpid(), RUSAGE_INFO_V6, $0)
+        }
+    }
+    precondition(result == 0, "core accounting unavailable")
+    return (r.ri_user_time + r.ri_system_time, r.ri_user_ptime + r.ri_system_ptime)
+}
+#endif
 let clock = ContinuousClock()
 
 func millis(_ duration: Duration) -> Double {
@@ -24,6 +44,9 @@ func usage(_ who: Int32) -> (cpu: Double, rss: Double) {
 
 // Synchronize probe counters. The Engine server runs outside the measurement.
 final class Meter: CommandRunner, @unchecked Sendable {
+    #if SCHEDULED
+    var scheduled: Bool { shell.scheduled }
+    #endif
     let lock = NSLock()
     func record(_ name: String, _ duration: Duration) {
         lock.withLock { times[name, default: 0] += millis(duration) }
@@ -73,6 +96,9 @@ let checker = Checker(config: config, backend: backend, store: FileStateStore(ur
 for _ in 0..<Int(args[3])! {
     meter.count = 0
     meter.times = [:]
+    #if QOS_BENCH
+    let before = coreTimes()
+    #endif
     let cpu = usage(RUSAGE_SELF).cpu + usage(RUSAGE_CHILDREN).cpu
     let start = clock.now
     let outcomes = try checker.run()
@@ -80,6 +106,13 @@ for _ in 0..<Int(args[3])! {
     row["ms"] = millis(start.duration(to: clock.now))
     let own = usage(RUSAGE_SELF)
     row["cpu"] = own.cpu + usage(RUSAGE_CHILDREN).cpu - cpu
+    #if QOS_BENCH
+    let after = coreTimes()
+    let total = after.total - before.total
+    let performance = after.performance - before.performance
+    precondition(total > 0 && performance <= total)
+    row["eCorePct"] = 100 * Double(total - performance) / Double(total)
+    #endif
     row["rss"] = own.rss
     row["children"] = Double(meter.count)
     let data = try JSONSerialization.data(withJSONObject: row)

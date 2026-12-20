@@ -2,6 +2,12 @@
 
 Siesta stops idle Colima VMs on macOS. By default, launchd runs `siesta check` once an hour. Each check inspects the profiles, stops those that have been idle long enough, and exits. No Siesta process stays in memory between checks.
 
+## Background scheduling in v0.4.2
+
+When launchd runs a check, Siesta requests background quality of service for the check thread, worker queues and subprocesses. This lets macOS favor efficiency cores on Apple silicon. macOS chooses the cores, and checks can take longer. Commands you run in Terminal keep their usual priority.
+
+The existing agent picks this up when its executable is upgraded. The schedule, idle timers and shutdown rules stay the same. See the [M4 scheduling measurements](docs/performance.md#background-scheduling-in-v042) for the latency trade-off.
+
 ## What's faster in v0.4.1
 
 Siesta scans the Mac’s processes and Unix sockets once per pass, sharing the results across profiles. It queries Docker Engine directly over each profile’s Unix socket and can fetch statistics for up to eight containers at once. Checks no longer launch the Docker CLI or a separate `curl` process for each container.
