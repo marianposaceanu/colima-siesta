@@ -23,3 +23,7 @@ next-version:
 
 release: test
 	scripts/release.sh
+
+.PHONY: bench
+bench:
+	python3 benchmarks/run.py $(BENCH_ARGS)

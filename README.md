@@ -14,7 +14,7 @@ A Colima guest keeps every page it has ever touched. Linux fills its memory with
 
 A running profile is busy if any of these hold, each one switchable in the config:
 
-- a container is running under the default policy (`docker ps` over the profile's own socket)
+- a container is running under the default policy (Docker Engine over the profile's own socket)
 - any process other than Lima's own plumbing holds the docker or containerd socket open: a `docker` command, compose, an IDE, a build
 - an interactive `colima ssh` session is open
 - optionally, the guest's 1-minute load average is above a threshold (one ssh round trip per check, off by default)
@@ -124,10 +124,13 @@ Sources/SiestaCore
   State           persisted idle clocks; StateStore protocol, FileStateStore
   Policy          the pure decision: Facts + Config + clock -> Decision
   Backend         VMBackend protocol, ProfileInfo, errors
-  ColimaBackend   the probes: colima list, docker ps, lsof, ps, ha.pid, colima stop
+  ColimaBackend   Colima commands, boot marker and per-profile observations
+  HostSnapshot    one process and socket scan shared across profiles
+  DockerClient    bounded Docker Engine requests over a profile's Unix socket
+  ContainerSample cumulative CPU and network counters
   Checker         one pass over the watched profiles, under a file lock
   LaunchAgent     plist, bootstrap, bootout, kickstart, status
-  Shell           CommandRunner protocol; bounded subprocess with a watchdog
+  Shell           CommandRunner protocol; subprocess with an exit notification and timeout
   Log             Logging protocol; FileLogger with rotation and the unified log, MemoryLogger
   JSONFile        one encoder and decoder for every JSON file
   Format          bytes, timestamps, durations
@@ -142,7 +145,9 @@ Sources/selftest  drives Policy, Checker (against a fake backend and an in-memor
                   runs on a bare Command Line Tools install, which has neither XCTest nor the swift-testing macros
 ```
 
-Swift 6 with strict concurrency, no dependencies. Built with Apple Swift 6.4 on macOS 27.2.
+Siesta uses Swift 6 strict concurrency and the libcurl shipped with macOS. The small SystemCurl module exposes the SDK's C API to Swift. No packages need to be downloaded.
+
+Run `make bench` to compare the release build with v0.4.0 using temporary Unix sockets. See [performance measurements and reproduction instructions](docs/performance.md) for prerequisites, test scope and results.
 
 ## What it does not do
 
