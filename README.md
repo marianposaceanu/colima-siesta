@@ -1,6 +1,25 @@
 # siesta
 
-Stops Colima VMs that nobody is using. Nothing stays resident: launchd runs `siesta check` periodically (hourly by default), the binary inspects each profile, stops the ones that have been idle long enough, and exits. The same binary is the CLI for status and logs.
+Siesta stops idle Colima VMs on macOS. By default, launchd runs `siesta check` once an hour. Each check inspects the profiles, stops those that have been idle long enough, and exits. No Siesta process stays in memory between checks.
+
+## What's faster in v0.4.1
+
+Siesta scans the Mac’s processes and Unix sockets once per pass, sharing the results across profiles. It queries Docker Engine directly over each profile’s Unix socket and can fetch statistics for up to eight containers at once. Checks no longer launch the Docker CLI or a separate `curl` process for each container.
+
+Because launchd starts a fresh process for every check, the table shows **median time from launch to exit** across 20 runs per case on an Apple M4.
+
+| Scenario | v0.4.0 | v0.4.1 |
+| --- | ---: | ---: |
+| One idle VM | 281 ms | 31 ms |
+| Four running VMs | 911 ms | 32 ms |
+| 10 quiet containers | 958 ms | 35 ms |
+| 25 quiet containers | 1,990 ms | 38 ms |
+
+The benchmark uses real host scans, a fixed Colima profile list and a simulated Docker Engine. Live timings depend on the Mac and the VM. In separate warm checks with 25 quiet containers, subprocesses fell from 29 to 3 and CPU time fell by 91%. With one idle VM, peak memory for the benchmark process rose by 1.35 MiB.
+
+**No configuration changes are required.** Running containers still keep a VM awake by default. Before an automatic stop, Siesta takes fresh observations and checks the VM boot marker. Missing data or a change in the container list during sampling blocks shutdown.
+
+See the [full benchmark results and reproduction steps](docs/performance.md) for p95 timings, memory measurements and instructions for running `make bench` on M1 or M4.
 
 ## Why
 
@@ -113,7 +132,9 @@ Quiet services, including databases, will become unavailable. Sleeping jobs, low
 
 ## Releasing
 
-Commits follow Conventional Commits, and the version is derived from them: `make next-version` prints what the commits since the last tag justify (`feat` or a breaking change bumps the minor version while the project is 0.x, `fix` bumps the patch version, anything else does not release). `make release` runs the checks, updates the version constant and `CHANGELOG.md`, commits `chore(release): vX.Y.Z` and tags it.
+Run `make next-version` to preview the version derived from Conventional Commits since the last tag. While Siesta is at 0.x, a `feat` or breaking change bumps the minor version. A `fix` or `perf` bumps the patch version. Other commit types alone do not trigger a release.
+
+`make release` runs the checks, updates the version constant and `CHANGELOG.md`, commits `chore(release): vX.Y.Z` and tags it.
 
 ## Layout
 
@@ -146,8 +167,6 @@ Sources/selftest  drives Policy, Checker (against a fake backend and an in-memor
 ```
 
 Siesta uses Swift 6 strict concurrency and the libcurl shipped with macOS. The small SystemCurl module exposes the SDK's C API to Swift. No packages need to be downloaded.
-
-Run `make bench` to compare the release build with v0.4.0 using temporary Unix sockets. See [performance measurements and reproduction instructions](docs/performance.md) for prerequisites, test scope and results.
 
 ## What it does not do
 
