@@ -14,6 +14,7 @@ struct CheckCommand: Command {
         try context.paths.ensureDirectories()
         let dryRun = args.has("--dry-run"), force = args.has("--force", "-f"), verbose = args.has("-v", "--verbose")
         let outcomes = try context.checker(dryRun: dryRun, force: force, echo: dryRun || verbose || force).run()
+        if outcomes.contains(where: { $0.error != nil }) { throw CommandFailure("shutdown failed, see siesta logs") }
         guard dryRun || verbose || force else { return }
         for outcome in outcomes {
             let suffix = outcome.stopped ? " [stopped]" : outcome.error.map { " error: \($0)" } ?? ""
@@ -36,7 +37,11 @@ struct StatusCommand: Command {
             let profileState = state.profiles[profile.name]
             out.row("profile", "\(profile.name)  \(profile.running ? "running" : "stopped")  \(Format.bytes(profile.memoryBytes)), \(profile.cpus) cpus")
             if profile.running {
-                out.row("live", context.backend.observe(profile, probes: context.config.probes).counts)
+                let live = context.backend.observe(profile, probes: context.config.probes)
+                out.row("live", live.counts)
+                if context.config.probes.activity {
+                    out.row("activity", live.activity == nil ? "stats unavailable, shutdown blocked" : "monitoring CPU and network")
+                }
                 if let since = profileState?.idleSince {
                     let left = max(0, context.config.idleInterval - now.timeIntervalSince(since))
                     out.row("idle", "since \(Format.timestamp(since)), stop after \(Format.minutes(left, roundingUp: true)) more min")
@@ -99,11 +104,13 @@ struct StopCommand: Command {
         let names = args.positional.isEmpty ? try context.watchedProfiles().filter(\.running).map(\.name) : args.positional
         guard !names.isEmpty else { context.output.line("nothing running"); return }
         let log = context.logger(echo: true)
+        var failed = false
         for name in names {
             log.info("[\(name)] manual stop")
             do { try context.backend.stop(name, timeout: context.config.stopTimeout); log.info("[\(name)] stopped") }
-            catch { log.error("[\(name)] \(error)") }
+            catch { failed = true; log.error("[\(name)] \(error)") }
         }
+        if failed { throw CommandFailure("one or more profiles failed to stop") }
     }
 }
 
@@ -134,7 +141,7 @@ struct PauseCommand: Command {
 struct InstallCommand: Command {
     static let name = "install"
     static let usage = "install"
-    static let summary = "load the hourly agent for this binary"
+    static let summary = "load the scheduled agent for this binary"
 
     func run(_ context: Context, _ args: Arguments) throws {
         let paths = context.paths, out = context.output

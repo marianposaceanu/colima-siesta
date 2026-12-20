@@ -15,11 +15,15 @@ import SiestaCore
 final class FakeBackend: VMBackend, @unchecked Sendable {
     var known: [ProfileInfo] = [ProfileInfo(name: "pr-qa", running: true, memoryBytes: 6 << 30, cpus: 2)]
     var facts = Facts(running: true)
+    var recheck: Facts?
     var boot = "boot-1"
     var stopped: [String] = []
     var failStop = false
     func profiles() throws -> [ProfileInfo] { known }
-    func observe(_ profile: ProfileInfo, probes: ProbeOptions) -> Facts { profile.running ? facts : .stopped }
+    func observe(_ profile: ProfileInfo, probes: ProbeOptions) -> Facts {
+        defer { if let recheck { facts = recheck } }
+        return profile.running ? facts : .stopped
+    }
     func bootSession(of profile: String) -> String? { boot }
     func stop(_ profile: String, timeout: TimeInterval) throws {
         if failStop { throw SiestaError.message("colima stop refused") }
@@ -143,6 +147,52 @@ do {
     suite.check("paused means no profile is examined", outcomes.isEmpty)
     var only = cfg; only.profiles = ["other"]
     suite.check("profiles filter applies", try Checker(config: only, backend: FakeBackend(), store: MemoryStateStore(), log: MemoryLogger(), lockFile: nil).run(now: t0).isEmpty)
+}
+
+// Activity-aware shutdown across a full hour of two-minute samples.
+do {
+    var config = cfg
+    config.allowQuietContainers = true
+    config.checkIntervalSeconds = 120
+    let backend = FakeBackend(), store = MemoryStateStore()
+    let checker = Checker(config: config, backend: backend, store: store, log: MemoryLogger(), lockFile: nil)
+    func sample(cpu: UInt64 = 10, rx: UInt64 = 0) -> ContainerSample {
+        let json = #"{"id":"a","cpu_stats":{"cpu_usage":{"total_usage":\#(cpu)}},"networks":{"eth0":{"rx_bytes":\#(rx),"tx_bytes":0}}}"#
+        return ContainerSample(json: json, expectedID: "a")!
+    }
+    var quiet = Facts(running: true, containers: 1)
+    quiet.activity = ["a": sample()]
+    backend.facts = quiet
+    let p = Policy(config: config)
+    let prior = Observation(at: at(58), facts: quiet, verdict: "idle")
+    func decision(_ facts: Facts) -> Decision {
+        p.decide(facts: facts, idleSince: t0, now: at(60), previous: prior).decision
+    }
+    suite.check("legacy policy still guards running containers", policy.decide(facts: quiet, idleSince: t0, now: at(60)).idleSince == nil)
+    suite.check("missing stats block shutdown", decision(Facts(running: true, containers: 1)) == .unknown(missing: ["container stats"]))
+    suite.check("malformed stats rejected", ContainerSample(json: "{}", expectedID: "a") == nil)
+    var changed = quiet
+    changed.activity = ["a": sample(rx: 1)]
+    suite.check("network traffic blocks stop", decision(changed) == .busy(reasons: ["container network activity"]))
+    changed.activity = ["a": sample(cpu: 1_200_000_010)]
+    suite.check("one percent CPU blocks stop", decision(changed) == .busy(reasons: ["container CPU activity"]))
+    changed.activity = ["a": sample(cpu: 1)]
+    suite.check("reset counters block stop", decision(changed) == .busy(reasons: ["container counters reset"]))
+    changed.activity = ["b": sample()]
+    suite.check("replacement blocks stop", decision(changed) == .busy(reasons: ["running containers changed"]))
+    suite.check("long gaps restart the observation window", p.decide(facts: quiet, idleSince: t0, now: at(63), previous: prior).idleSince == at(63))
+    let forced = Checker(config: config, backend: backend, store: store, log: MemoryLogger(), lockFile: nil, force: true)
+    suite.check("force needs a baseline", try forced.run(now: t0).first?.stopped == false)
+    for minute in stride(from: 2, through: 60, by: 2) { _ = try checker.run(now: at(Double(minute))) }
+    suite.check("starts clock after forced baseline and waits the full hour", backend.stopped.isEmpty)
+    var active = quiet
+    active.sshSessions = 1
+    backend.recheck = active
+    suite.check("late ssh session vetoes shutdown", try checker.run(now: at(62)).first?.decision == .busy(reasons: ["1 ssh session(s)"]) && backend.stopped.isEmpty)
+    backend.recheck = nil
+    backend.facts = quiet
+    for minute in stride(from: 64, through: 122, by: 2) { _ = try checker.run(now: at(Double(minute))) }
+    suite.check("quiet running container stops once after 60 min", try checker.run(now: at(124)).first?.stopped == true && backend.stopped == ["pr-qa"])
 }
 
 // State and config files

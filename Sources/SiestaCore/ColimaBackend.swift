@@ -8,22 +8,39 @@ public struct ColimaBackend: VMBackend {
 
     public init(runner: CommandRunner, paths: Paths) { self.runner = runner; self.paths = paths }
 
-    public func profiles() throws -> [ProfileInfo] {
+    private func list() throws -> [ColimaProfile] {
         let result = runner.run("colima", ["list", "-j"], timeout: 20)
         guard result.ok else { throw SiestaError.command("colima list", result) }
-        return result.lines.compactMap(ProfileInfo.init(colimaJSONLine:))
+        return try result.lines.map { line in
+            guard let item = try? JSONDecoder().decode(ColimaProfile.self, from: Data(line.utf8)) else {
+                throw SiestaError.message("invalid colima list response")
+            }
+            return item
+        }
+    }
+
+    public func profiles() throws -> [ProfileInfo] {
+        try list().map {
+            ProfileInfo(name: $0.name, running: $0.status.lowercased() == "running",
+                        memoryBytes: $0.memory ?? 0, cpus: $0.cpus ?? 0)
+        }
     }
 
     public func observe(_ profile: ProfileInfo, probes: ProbeOptions) -> Facts {
         guard profile.running else { return .stopped }
         let table = (probes.dockerClients || probes.sshSessions) ? ProcessTable(runner: runner) : nil
-        return Facts(
+        let ids = probes.containers ? runningContainers(profile: profile.name) : []
+        var facts = Facts(
             running: true,
-            containers: probes.containers ? runningContainers(profile: profile.name) : 0,
+            containers: ids?.count,
             dockerClients: probes.dockerClients ? dockerClients(profile: profile.name, table: table) : 0,
             sshSessions: probes.sshSessions ? table?.sshSessions(instance: paths.limaInstance(profile: profile.name)) : 0,
             guestLoad: probes.guestLoad ? guestLoad(profile: profile.name) : nil
         )
+        if probes.activity, let ids {
+            facts.activity = samples(ids, socket: paths.dockerSocket(profile: profile.name))
+        }
+        return facts
     }
 
     public func bootSession(of profile: String) -> String? {
@@ -35,16 +52,31 @@ public struct ColimaBackend: VMBackend {
     public func stop(_ profile: String, timeout: TimeInterval) throws {
         let result = runner.run("colima", ["stop", "-p", profile], timeout: timeout)
         guard result.ok else { throw SiestaError.command("colima stop", result) }
+        let confirmed = try list().contains { $0.name == profile && $0.status.lowercased() == "stopped" }
+        guard confirmed else { throw SiestaError.message("Colima did not confirm shutdown of \(profile)") }
     }
 
     // MARK: probes
 
     /// Running containers, over the profile's own socket so no docker context is needed.
-    private func runningContainers(profile: String) -> Int? {
+    private func runningContainers(profile: String) -> [String]? {
         let socket = paths.dockerSocket(profile: profile)
         guard FileManager.default.fileExists(atPath: socket.path) else { return nil }
-        let result = runner.run("docker", ["--host", "unix://\(socket.path)", "ps", "-q"], timeout: 10)
-        return result.ok ? result.lines.count : nil
+        let result = runner.run("docker", ["--host", "unix://\(socket.path)", "ps", "-q", "--no-trunc"], timeout: 10)
+        guard result.ok else { return nil }
+        return result.lines.map(String.init)
+    }
+
+    private func samples(_ ids: [String], socket: URL) -> [String: ContainerSample]? {
+        var samples = [String: ContainerSample]()
+        for id in ids {
+            guard id.count == 64, id.allSatisfy(\.isHexDigit) else { return nil }
+            let url = "http://localhost/containers/\(id)/stats?stream=false&one-shot=true"
+            let result = runner.run("/usr/bin/curl", ["-q", "-fsS", "--unix-socket", socket.path, url], timeout: 10)
+            guard result.ok, let sample = ContainerSample(json: result.stdout, expectedID: id) else { return nil }
+            samples[id] = sample
+        }
+        return samples
     }
 
     /// Processes other than Lima's own that hold the docker or containerd socket open: a docker command,
@@ -102,15 +134,10 @@ struct ProcessTable {
     }
 }
 
-private extension ProfileInfo {
-    /// `colima list -j` prints one JSON object per line.
-    init?(colimaJSONLine line: Substring) {
-        guard let data = line.data(using: .utf8),
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let name = object["name"] as? String else { return nil }
-        self.init(name: name,
-                  running: (object["status"] as? String)?.lowercased() == "running",
-                  memoryBytes: (object["memory"] as? NSNumber)?.int64Value ?? 0,
-                  cpus: (object["cpus"] as? NSNumber)?.intValue ?? 0)
-    }
+/// One JSON object per line from colima list -j.
+private struct ColimaProfile: Decodable {
+    let name: String
+    let status: String
+    let memory: Int64?
+    let cpus: Int?
 }

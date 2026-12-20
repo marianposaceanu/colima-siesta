@@ -38,6 +38,7 @@ public struct Checker: Sendable {
             log.warn("another check is running; skipping")
             return []
         }
+        defer { withExtendedLifetime(lock) {} }
         var state = store.load()
         state.lastCheck = now
         defer { if !dryRun { try? store.save(state) } }   // a dry run observes and logs but leaves the clocks alone
@@ -46,7 +47,12 @@ public struct Checker: Sendable {
             log.info("paused until \(Format.timestamp(until)); nothing checked")
             return []
         }
-        let watched = try watchedProfiles()
+        let watched: [ProfileInfo]
+        do { watched = try watchedProfiles() }
+        catch {
+            state.resetIdleClocks()
+            throw error
+        }
         if watched.isEmpty { log.info("no colima profiles to watch") }
         return watched.map { profile in
             var profileState = state.profiles[profile.name] ?? ProfileState()
@@ -63,11 +69,26 @@ public struct Checker: Sendable {
 
     private func check(_ profile: ProfileInfo, state: inout ProfileState, now: Date) -> Outcome {
         let tag = "[\(profile.name)]"
-        if profile.running, state.adopt(bootSession: backend.bootSession(of: profile.name)) {
+        let boot = profile.running ? backend.bootSession(of: profile.name) : nil
+        let previous = boot == state.bootSession ? state.lastObservation : nil
+        if state.adopt(bootSession: boot) {
             log.info("\(tag) restarted since last check; idle clock reset")
         }
-        let facts = backend.observe(profile, probes: config.probes)
-        let (decision, idleSince) = policy.decide(facts: facts, idleSince: state.idleSince, now: now)
+        var facts = backend.observe(profile, probes: config.probes)
+        func evaluate(_ facts: Facts) -> (decision: Decision, idleSince: Date?) {
+            if facts.running && config.probes.activity && boot == nil {
+                return (.unknown(missing: ["VM boot session"]), nil)
+            }
+            return policy.decide(facts: facts, idleSince: state.idleSince, now: now, previous: previous)
+        }
+        var (decision, idleSince) = evaluate(facts)
+        if case .stop = decision, !dryRun {
+            facts = backend.observe(profile, probes: config.probes)
+            (decision, idleSince) = evaluate(facts)
+            if backend.bootSession(of: profile.name) != boot {
+                (decision, idleSince) = (.unknown(missing: ["stable VM boot session"]), nil)
+            }
+        }
         state.idleSince = idleSince
         var outcome = Outcome(profile: profile.name, facts: facts, decision: decision, stopped: false, error: nil)
 

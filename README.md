@@ -1,6 +1,6 @@
 # siesta
 
-Stops Colima VMs that nobody is using. Nothing stays resident: launchd runs `siesta check` once an hour, the binary looks at each profile for well under a second, stops the ones that have been idle long enough, and exits. The same binary is the CLI for status and logs.
+Stops Colima VMs that nobody is using. Nothing stays resident: launchd runs `siesta check` periodically (hourly by default), the binary inspects each profile, stops the ones that have been idle long enough, and exits. The same binary is the CLI for status and logs.
 
 ## Why
 
@@ -14,12 +14,12 @@ A Colima guest keeps every page it has ever touched. Linux fills its memory with
 
 A running profile is busy if any of these hold, each one switchable in the config:
 
-- a container is running (`docker ps` over the profile's own socket)
+- a container is running under the default policy (`docker ps` over the profile's own socket)
 - any process other than Lima's own plumbing holds the docker or containerd socket open: a `docker` command, compose, an IDE, a build
 - an interactive `colima ssh` session is open
 - optionally, the guest's 1-minute load average is above a threshold (one ssh round trip per check, off by default)
 
-`siesta --force` (or `siesta check --force`) skips the waiting and stops every profile that is idle at that moment; it still refuses to stop a profile with containers, clients or ssh sessions, which is what separates it from `siesta stop`.
+`siesta --force` (or `siesta check --force`) skips the waiting and stops every profile that is idle at that moment; it still requires the configured checks to pass. Use `siesta stop` for an unconditional manual stop.
 
 Otherwise it is idle. The first idle observation starts a clock; when a later check finds it still idle and the clock has passed `idleMinutes`, the profile is stopped. Any busy observation resets the clock. With the defaults, one check an hour and sixty idle minutes, a profile stops after one to two hours of real idleness.
 
@@ -90,6 +90,7 @@ The agent also appears in System Settings > General > Login Items & Extensions u
   "idleMinutes": 60,
   "checkIntervalSeconds": 3600,
   "runningContainersMeanBusy": true,
+  "allowQuietContainers": false,
   "dockerClientsMeanBusy": true,
   "sshSessionsMeanBusy": true,
   "guestLoadThreshold": null,
@@ -99,6 +100,16 @@ The agent also appears in System Settings > General > Login Items & Extensions u
 ```
 
 An empty `profiles` list means every profile `colima list` reports. Changing `checkIntervalSeconds` needs `siesta install` again to rewrite the plist.
+
+### Stopping VMs with quiet containers
+
+For development services left running between sessions, set `"allowQuietContainers": true`, `"checkIntervalSeconds": 120` and `"idleMinutes": 60` in the existing config. Run `siesta install` to update launchd. This overrides `runningContainersMeanBusy` on every watched profile. Leave Docker client and SSH checks enabled.
+
+Siesta reads cumulative CPU time and per-interface network byte counters from Docker through each profile’s local socket. The first sample starts the clock. Any network byte change, combined CPU usage averaging at least 1% of one core between checks, a changed container set or reset counters clears it. Missing statistics (including absent network interfaces) block shutdown. A gap longer than two check intervals requires a fresh baseline. Even `--force` needs two recent samples for running containers.
+
+Use `siesta status` to see the last verdict and `siesta check --dry-run --force` to preview eligibility without changing the clock. Before stopping, Siesta samples again and checks the VM boot marker. It runs `colima stop -p PROFILE` and verifies the stopped state.
+
+Quiet services, including databases, will become unavailable. Sleeping jobs, low-CPU local work and silent connections can appear idle. Regular network health checks can keep a VM awake. Use `siesta pause 2h` to protect a session. Restart with `colima start -p PROFILE` and start any services without an automatic restart policy.
 
 ## Releasing
 

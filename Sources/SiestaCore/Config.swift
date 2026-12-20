@@ -11,6 +11,8 @@ public struct Config: Codable, Sendable, Equatable {
     public var checkIntervalSeconds: Int = 3600
     /// A profile with running containers is never idle.
     public var runningContainersMeanBusy = true
+    /// Opt in to measuring activity instead of treating all running containers as busy.
+    public var allowQuietContainers: Bool?
     /// Any process other than Lima's own holding the docker or containerd socket counts as a client.
     public var dockerClientsMeanBusy = true
     /// An interactive `colima ssh` session counts as busy.
@@ -32,8 +34,8 @@ public struct Config: Codable, Sendable, Equatable {
 
     /// Which probes a check runs, derived from the switches above.
     public var probes: ProbeOptions {
-        ProbeOptions(containers: runningContainersMeanBusy, dockerClients: dockerClientsMeanBusy,
-                     sshSessions: sshSessionsMeanBusy, guestLoad: guestLoadThreshold != nil)
+        ProbeOptions(containers: runningContainersMeanBusy || allowQuietContainers == true, dockerClients: dockerClientsMeanBusy,
+                     sshSessions: sshSessionsMeanBusy, guestLoad: guestLoadThreshold != nil, activity: allowQuietContainers == true)
     }
 }
 
@@ -42,7 +44,8 @@ public struct ProbeOptions: Sendable, Equatable {
     public var dockerClients: Bool
     public var sshSessions: Bool
     public var guestLoad: Bool
-    public init(containers: Bool = true, dockerClients: Bool = true, sshSessions: Bool = true, guestLoad: Bool = false) {
-        self.containers = containers; self.dockerClients = dockerClients; self.sshSessions = sshSessions; self.guestLoad = guestLoad
+    public var activity: Bool
+    public init(containers: Bool = true, dockerClients: Bool = true, sshSessions: Bool = true, guestLoad: Bool = false, activity: Bool = false) {
+        self.containers = containers; self.dockerClients = dockerClients; self.sshSessions = sshSessions; self.guestLoad = guestLoad; self.activity = activity
     }
 }
