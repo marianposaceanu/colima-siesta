@@ -83,20 +83,42 @@ public struct ColimaBackend: VMBackend {
     /// compose, an IDE, a build. `lsof -U` lists unix sockets only, which keeps it to tens of milliseconds.
     private func dockerClients(profile: String, table: ProcessTable?) -> Int? {
         guard let table else { return nil }
-        let result = runner.run("/usr/sbin/lsof", ["-U", "-n", "-P", "-F", "pcn"], timeout: 10)
-        guard !result.timedOut, !result.stdout.isEmpty else { return nil }
+        let result = runner.run("/usr/sbin/lsof", ["-U", "-n", "-P", "-F", "pfdn"], timeout: 10)
+        guard result.ok, !result.stdout.isEmpty else { return nil }
         let sockets = [paths.dockerSocket(profile: profile).path, paths.containerdSocket(profile: profile).path]
         let ignored = table.limaInfrastructure(instance: paths.limaInstance(profile: profile))
             .union([ProcessInfo.processInfo.processIdentifier])
+        return Self.socketClients(result.lines, sockets: sockets, ignored: ignored)
+    }
+
+    /// macOS shows the socket path on the server and ->DEVICE on the client.
+    /// Either process may appear first and a client can own several connections.
+    package static func socketClients(_ lines: [Substring], sockets: [String], ignored: Set<pid_t>) -> Int? {
         var current: pid_t = 0
+        var device: Substring?
+        var servers = Set<Substring>()
+        var peers: [(pid_t, Substring)] = []
         var clients = Set<pid_t>()
-        for line in result.lines {
+        for line in lines {
+            let value = line.dropFirst()
             switch line.first {
-            case "p": current = pid_t(line.dropFirst()) ?? 0
-            case "n" where sockets.contains(where: { line.hasSuffix($0) }) && !ignored.contains(current): clients.insert(current)
+            case "p":
+                guard let pid = pid_t(value) else { return nil }
+                current = pid
+                device = nil
+            case "f": device = nil
+            case "d": device = value
+            case "n" where sockets.contains(String(value)):
+                guard let device else { return nil }
+                servers.insert(device)
+                if !ignored.contains(current) { clients.insert(current) }
+            case "n" where value.hasPrefix("->") && !ignored.contains(current):
+                peers.append((current, value.dropFirst(2)))
             default: break
             }
         }
+        guard !servers.isEmpty else { return nil }
+        for (pid, target) in peers where servers.contains(target) { clients.insert(pid) }
         return clients.count
     }
 

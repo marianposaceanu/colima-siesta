@@ -149,6 +149,19 @@ do {
     suite.check("profiles filter applies", try Checker(config: only, backend: FakeBackend(), store: MemoryStateStore(), log: MemoryLogger(), lockFile: nil).run(now: t0).isEmpty)
 }
 
+// lsof identifies connected macOS clients by the peer device, in either order.
+do {
+    func clients(_ lines: [Substring]) -> Int? {
+        ColimaBackend.socketClients(lines, sockets: ["/vm/docker.sock"], ignored: [10])
+    }
+    let server: [Substring] = ["p10", "f5", "d0xabc", "n/vm/docker.sock"]
+    let client: [Substring] = ["p20", "f1", "d0xdef", "n->0xabc", "f2", "n->0xabc"]
+    suite.check("peer counted once before server", clients(client + server) == 1)
+    suite.check("peer counted after server", clients(server + client) == 1)
+    suite.check("other profiles and Lima ignored", clients(server + ["p21", "f1", "n->0x999"]) == 0)
+    suite.check("missing server blocks shutdown", clients(client) == nil)
+}
+
 // Activity-aware shutdown across a full hour of two-minute samples.
 do {
     var config = cfg
