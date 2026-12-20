@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.4.0 (2026-12-20)
+
+### Features
+
+- stop Colima profiles after sustained container inactivity and verify shutdown
+
+### Fixes
+
+- detect connected Docker clients by their macOS socket peers
+- handle help and version flags without running a VM check
+
+### Other
+
+- verify Colima shutdown confirmation and failure handling
+
 ## v0.3.0 (2026-11-06)
 
 ### Features
