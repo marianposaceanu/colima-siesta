@@ -11,7 +11,9 @@ struct Arguments {
     init(_ argv: [String]) {
         var words = argv[...]
         // `siesta --force` and `siesta --dry-run` are shorthand for the check command.
-        command = words.first.map { $0.hasPrefix("-") } == true ? "check" : (words.popFirst() ?? "help")
+        if argv.contains("--help") || argv.contains("-h") { command = "help" }
+        else if let first = words.first, ["--force", "-f", "--dry-run", "-v", "--verbose"].contains(first) { command = "check" }
+        else { command = words.popFirst() ?? "help" }
         var positional: [String] = [], flags = Set<String>(), options: [String: String] = [:]
         while let word = words.popFirst() {
             if Arguments.valued.contains(word), let value = words.popFirst() { options[word] = value }
