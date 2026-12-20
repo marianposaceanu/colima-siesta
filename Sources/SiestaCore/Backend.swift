@@ -14,8 +14,15 @@ public struct ProfileInfo: Sendable, Equatable {
 public protocol VMBackend: Sendable {
     func profiles() throws -> [ProfileInfo]
     func observe(_ profile: ProfileInfo, probes: ProbeOptions) -> Facts
+    func makeObserver(for profiles: [ProfileInfo], probes: ProbeOptions) -> @Sendable (ProfileInfo) -> Facts
     func bootSession(of profile: String) -> String?
     func stop(_ profile: String, timeout: TimeInterval) throws
+}
+
+public extension VMBackend {
+    func makeObserver(for profiles: [ProfileInfo], probes: ProbeOptions) -> @Sendable (ProfileInfo) -> Facts {
+        { observe($0, probes: probes) }
+    }
 }
 
 public enum SiestaError: Error, CustomStringConvertible {

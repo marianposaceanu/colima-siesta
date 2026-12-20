@@ -10,7 +10,8 @@ let package = Package(
         .executable(name: "selftest", targets: ["selftest"]),
     ],
     targets: [
-        .target(name: "SiestaCore"),
+        .systemLibrary(name: "SystemCurl"),
+        .target(name: "SiestaCore", dependencies: ["SystemCurl"]),
         .executableTarget(name: "siesta", dependencies: ["SiestaCore"]),
         .executableTarget(name: "selftest", dependencies: ["SiestaCore"]),
     ]

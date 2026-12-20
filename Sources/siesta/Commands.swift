@@ -33,11 +33,12 @@ struct StatusCommand: Command {
         let state = context.store.load()
         let profiles = try context.watchedProfiles()
         if profiles.isEmpty { out.row("profiles", "none found by `colima list`") }
+        let observe = context.backend.makeObserver(for: profiles, probes: context.config.probes)
         for profile in profiles {
             let profileState = state.profiles[profile.name]
             out.row("profile", "\(profile.name)  \(profile.running ? "running" : "stopped")  \(Format.bytes(profile.memoryBytes)), \(profile.cpus) cpus")
             if profile.running {
-                let live = context.backend.observe(profile, probes: context.config.probes)
+                let live = observe(profile)
                 out.row("live", live.counts)
                 if context.config.probes.activity {
                     out.row("activity", live.activity == nil ? "stats unavailable, shutdown blocked" : "monitoring CPU and network")

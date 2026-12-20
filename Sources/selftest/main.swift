@@ -17,11 +17,15 @@ final class FakeBackend: VMBackend, @unchecked Sendable {
     var facts = Facts(running: true)
     var recheck: Facts?
     var boot = "boot-1"
+    var nextBoot: String?
     var stopped: [String] = []
     var failStop = false
     func profiles() throws -> [ProfileInfo] { known }
     func observe(_ profile: ProfileInfo, probes: ProbeOptions) -> Facts {
-        defer { if let recheck { facts = recheck } }
+        defer {
+            if let recheck { facts = recheck }
+            if let nextBoot { boot = nextBoot }
+        }
         return profile.running ? facts : .stopped
     }
     func bootSession(of profile: String) -> String? { boot }
@@ -152,7 +156,8 @@ do {
 // lsof identifies connected macOS clients by the peer device, in either order.
 do {
     func clients(_ lines: [Substring]) -> Int? {
-        ColimaBackend.socketClients(lines, sockets: ["/vm/docker.sock"], ignored: [10])
+        let output = Data((lines.joined(separator: "\n") + "\n").utf8)
+        return HostSnapshot.socketClients(output, sockets: [Data("/vm/docker.sock".utf8): "vm"], ignored: [10])?["vm"]
     }
     let server: [Substring] = ["p10", "f5", "d0xabc", "n/vm/docker.sock"]
     let client: [Substring] = ["p20", "f1", "d0xdef", "n->0xabc", "f2", "n->0xabc"]
@@ -290,6 +295,8 @@ do {
 do {
     let shell = Shell(binPaths: ["/bin", "/usr/bin"], home: FileManager.default.homeDirectoryForCurrentUser)
     suite.check("shell runs a command", shell.run("echo", ["hi"]).stdout == "hi\n")
+    let chatty = shell.run("sh", ["-c", "head -c 131072 /dev/zero; head -c 131072 /dev/zero >&2"])
+    suite.check("exit notification drains both pipes", chatty.ok && chatty.stdout.utf8.count == 131072 && chatty.stderr.utf8.count == 131072)
     suite.check("shell enforces the timeout", shell.run("sleep", ["5"], timeout: 0.3).timedOut)
     let killed = shell.run("sh", ["-c", "kill -TERM $$"])
     suite.check("a child killed by a signal is not a timeout", !killed.timedOut && killed.status != 0)
@@ -297,5 +304,15 @@ do {
     suite.check("which finds absolute and searched paths", shell.which("/bin/ls") == "/bin/ls" && shell.which("ls") == "/bin/ls" && shell.which("nope-xyz") == nil)
 }
 
+do {
+    let backend = FakeBackend()
+    backend.nextBoot = "between-observations"
+    let check = Checker(config: cfg, backend: backend, store: MemoryStateStore(),
+                        log: MemoryLogger(), lockFile: nil, force: true)
+    suite.check("restart during verification blocks stop",
+                try check.run().first?.decision == .unknown(missing: ["stable VM boot session"]) && backend.stopped.isEmpty)
+}
+try hostTests(suite)
+try await engineTests(suite)
 print(suite.failures == 0 ? "all checks passed" : "\(suite.failures) check(s) failed")
 exit(suite.failures == 0 ? 0 : 1)

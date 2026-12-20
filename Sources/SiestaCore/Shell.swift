@@ -3,7 +3,17 @@ import Darwin
 
 public struct CommandResult: Sendable {
     public var status: Int32
-    public var stdout: String
+    var bytes: Data
+    public var stdout: String {
+        get { String(decoding: bytes, as: UTF8.self) }
+        set { bytes = Data(newValue.utf8) }
+    }
+    package init(status: Int32, stdout: String, stderr: String, timedOut: Bool) {
+        self.init(status: status, bytes: Data(stdout.utf8), stderr: stderr, timedOut: timedOut)
+    }
+    init(status: Int32, bytes: Data, stderr: String, timedOut: Bool) {
+        self.status = status; self.bytes = bytes; self.stderr = stderr; self.timedOut = timedOut
+    }
     public var stderr: String
     public var timedOut: Bool
     public var ok: Bool { status == 0 && !timedOut }
@@ -47,40 +57,22 @@ public struct Shell: CommandRunner {
         let stdout = Pipe(), stderr = Pipe()
         process.standardOutput = stdout
         process.standardError = stderr
+        let finished = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in finished.signal() }
         do { try process.run() } catch {
             return CommandResult(status: 126, stdout: "", stderr: "\(exe): \(error.localizedDescription)", timedOut: false)
         }
 
-        let watchdog = Watchdog(pid: process.processIdentifier, after: timeout)
-        let output = PipeDrain(stdout: stdout, stderr: stderr)   // drain before waiting, or a chatty child blocks
-        process.waitUntilExit()
+        // Process.waitUntilExit spins the current run loop. Wait on the exit notification instead.
+        let output = PipeDrain(stdout: stdout, stderr: stderr)
+        let timedOut = finished.wait(timeout: .now() + timeout) == .timedOut
+        if timedOut {
+            if process.isRunning { process.terminate() }
+            finished.wait()
+        }
         output.finish()
-        watchdog.cancel()
-        return CommandResult(status: process.terminationStatus, stdout: output.stdout, stderr: output.stderr, timedOut: watchdog.fired)
+        return CommandResult(status: process.terminationStatus, bytes: output.stdout, stderr: output.stderr, timedOut: timedOut)
     }
-}
-
-/// Sends SIGTERM to a pid after a deadline unless cancelled first. Remembers whether it fired.
-private final class Watchdog: @unchecked Sendable {
-    private let flag = LockedFlag()
-    private let item: DispatchWorkItem
-
-    init(pid: pid_t, after timeout: TimeInterval) {
-        let flag = self.flag
-        item = DispatchWorkItem { flag.set(); kill(pid, SIGTERM) }
-        DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: item)
-    }
-
-    var fired: Bool { flag.isSet }
-    func cancel() { item.cancel() }
-}
-
-/// A boolean that may be set from one thread and read from another.
-private final class LockedFlag: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value = false
-    func set() { lock.lock(); value = true; lock.unlock() }
-    var isSet: Bool { lock.lock(); defer { lock.unlock() }; return value }
 }
 
 /// Reads both pipes on background threads and hands the bytes back under a lock.
@@ -100,6 +92,6 @@ private final class PipeDrain: @unchecked Sendable {
     }
 
     func finish() { group.wait() }
-    var stdout: String { lock.lock(); defer { lock.unlock() }; return String(decoding: out, as: UTF8.self) }
+    var stdout: Data { lock.lock(); defer { lock.unlock() }; return out }
     var stderr: String { lock.lock(); defer { lock.unlock() }; return String(decoding: err, as: UTF8.self) }
 }

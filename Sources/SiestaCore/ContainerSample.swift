@@ -21,7 +21,11 @@ public struct ContainerSample: Codable, Equatable, Sendable {
     private let networks: [String: Network]
 
     public init?(json: String, expectedID: String) {
-        guard let stats = try? JSONDecoder().decode(Stats.self, from: Data(json.utf8)),
+        self.init(data: Data(json.utf8), expectedID: expectedID, decoder: JSONDecoder())
+    }
+
+    init?(data: Data, expectedID: String, decoder: JSONDecoder) {
+        guard let stats = try? decoder.decode(Stats.self, from: data),
               stats.id == expectedID, !stats.networks.isEmpty else { return nil }
         cpuNanoseconds = stats.cpu_stats.cpu_usage.total_usage
         networks = stats.networks

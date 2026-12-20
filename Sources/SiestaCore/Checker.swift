@@ -54,9 +54,10 @@ public struct Checker: Sendable {
             throw error
         }
         if watched.isEmpty { log.info("no colima profiles to watch") }
+        let observe = backend.makeObserver(for: watched, probes: config.probes)
         return watched.map { profile in
             var profileState = state.profiles[profile.name] ?? ProfileState()
-            let outcome = check(profile, state: &profileState, now: now)
+            let outcome = check(profile, observe: observe, state: &profileState, now: now)
             state.profiles[profile.name] = profileState
             return outcome
         }
@@ -67,14 +68,15 @@ public struct Checker: Sendable {
         return config.profiles.isEmpty ? all : all.filter { config.profiles.contains($0.name) }
     }
 
-    private func check(_ profile: ProfileInfo, state: inout ProfileState, now: Date) -> Outcome {
+    private func check(_ profile: ProfileInfo, observe: (ProfileInfo) -> Facts,
+                       state: inout ProfileState, now: Date) -> Outcome {
         let tag = "[\(profile.name)]"
         let boot = profile.running ? backend.bootSession(of: profile.name) : nil
         let previous = boot == state.bootSession ? state.lastObservation : nil
         if state.adopt(bootSession: boot) {
             log.info("\(tag) restarted since last check; idle clock reset")
         }
-        var facts = backend.observe(profile, probes: config.probes)
+        var facts = observe(profile)
         func evaluate(_ facts: Facts) -> (decision: Decision, idleSince: Date?) {
             if facts.running && config.probes.activity && boot == nil {
                 return (.unknown(missing: ["VM boot session"]), nil)
@@ -83,6 +85,7 @@ public struct Checker: Sendable {
         }
         var (decision, idleSince) = evaluate(facts)
         if case .stop = decision, !dryRun {
+            // Always take a fresh host snapshot and new Docker samples immediately before stopping.
             facts = backend.observe(profile, probes: config.probes)
             (decision, idleSince) = evaluate(facts)
             if backend.bootSession(of: profile.name) != boot {

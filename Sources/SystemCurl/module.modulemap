@@ -1,0 +1,5 @@
+module SystemCurl [system] {
+    header "SystemCurl.h"
+    link "curl"
+    export *
+}
